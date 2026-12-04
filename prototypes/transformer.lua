@@ -177,3 +177,20 @@ end
 
 
 data:extend{transformer, transformer_high, transformer_low, transformer_item, transformer_item_high, transformer_item_low, transformer_recipe, transformer_high_recipe, transformer_low_recipe, hidden_pole_item, hidden_pole_in, hidden_pole_out, hidden_pole_alt, hidden_eei_in, hidden_eei_out, hidden_eei_out_high, hidden_eei_out_low}
+
+-- Power Overload's own transformers go through the same registry as other mods'
+PowerOverload.register_transformer{
+  name = "po-transformer",
+  interface_in = "po-transformer-interface-hidden-in",
+  interface_out = "po-transformer-interface-hidden-out",
+}
+PowerOverload.register_transformer{
+  name = "po-transformer-high",
+  interface_in = "po-transformer-interface-hidden-in",
+  interface_out = "po-transformer-interface-hidden-out-high",
+}
+PowerOverload.register_transformer{
+  name = "po-transformer-low",
+  interface_in = "po-transformer-interface-hidden-in",
+  interface_out = "po-transformer-interface-hidden-out-low",
+}

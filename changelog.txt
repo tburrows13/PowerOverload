@@ -1,4 +1,12 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.4.0
+Date: ????
+  Features:
+    - Other mods can add their own transformers with PowerOverload.register_transformer, each shown as its own line in the electric network overview
+    - Added a remote interface ("power-overload") for other mods: cap a transformer's throughput, read its current power and networks, rename or recolour its network, read a pole's maximum consumption, and an event raised when a pole is overloaded
+  Bugfixes:
+    - High and low priority transformers now remove their hidden parts as soon as they are mined, like the medium priority one
+---------------------------------------------------------------------------------------------------
 Version: 2.3.4
 Date: 27 November 2026
   Bugfixes:

@@ -6,6 +6,7 @@ require "__PowerOverload__/prototypes/fuses"
 require "__PowerOverload__/prototypes/fuse-remnants"
 require "__PowerOverload__/prototypes/fuse-graphics"
 require "__PowerOverload__/prototypes/fuse-recipes"  -- Mostly overriden in data-updates
+require "__PowerOverload__/registry"
 require "__PowerOverload__/prototypes/transformer"
 require "__PowerOverload__/prototypes/technology"
 require "__PowerOverload__/prototypes/shortcuts"

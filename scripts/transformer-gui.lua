@@ -17,8 +17,7 @@ local CHANNELS = {"r", "g", "b"}
 ---@param entity LuaEntity
 ---@return boolean
 local function is_transformer(entity)
-  local name = entity.name
-  return name == "po-transformer" or name == "po-transformer-high" or name == "po-transformer-low"
+  return is_transformer_name(entity.name)
 end
 
 -- Recursively finds a descendant element by name.
@@ -157,6 +156,17 @@ local function apply_color_from_sliders(player, transformer_entity)
   -- The overlay picks the new colour up on its next identity diff and only
   -- redraws the poles of this one network, so dragging a slider is cheap.
   mark_identity_dirty()
+end
+
+-- Rebuilds the GUI for every player who has this transformer open, after its
+-- name or colour was changed from outside the GUI (e.g. by another mod).
+---@param transformer_entity LuaEntity
+function refresh_transformer_gui(transformer_entity)
+  for _, player in pairs(game.connected_players) do
+    if opened_transformer(player) == transformer_entity then
+      open_transformer_gui(player, transformer_entity)
+    end
+  end
 end
 
 -- Event entry points, wired up in control.lua --------------------------------
