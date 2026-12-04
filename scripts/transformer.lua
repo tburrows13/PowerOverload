@@ -15,6 +15,38 @@
 ---@field saturated_delivery double?  -- Energy given to the output on the last transfer, if it had run dry
 ---@field name string  -- Player-facing name of the output (downstream) network
 ---@field color Color  -- Colour used to draw the output network on the map
+---@field limit double?  -- Maximum throughput (W) set by another mod through the remote interface
+---@field last_input double?  -- Energy (J) taken from the input network on the last tick
+
+---@class TransformerType
+---@field interface_in string
+---@field interface_out string
+
+-- Every transformer prototype, registered during the data stage with
+-- PowerOverload.register_transformer (Power Overload's own included).
+local transformer_mod_data = prototypes.mod_data["power-overload-transformers"]
+---@type table<string, TransformerType>
+transformer_types = transformer_mod_data and transformer_mod_data.data or {}
+
+---@type string[]  Sorted so that anything built from it is deterministic
+transformer_names = {}
+---@type table<string, true>  Hidden interfaces used by transformers, input and output
+transformer_interface_names = {}
+---@type table<string, true>  Hidden interfaces drawing from transformers' input networks
+transformer_interface_in_names = {}
+for name, transformer_type in pairs(transformer_types) do
+  table.insert(transformer_names, name)
+  transformer_interface_names[transformer_type.interface_in] = true
+  transformer_interface_names[transformer_type.interface_out] = true
+  transformer_interface_in_names[transformer_type.interface_in] = true
+end
+table.sort(transformer_names)
+
+---@param name string
+---@return boolean
+function is_transformer_name(name)
+  return transformer_types[name] ~= nil
+end
 
 -- Picks a random name from the same backer-name pool the game uses for train
 -- stops, locomotives, radars, etc.
@@ -199,20 +231,17 @@ function check_transformer_poles(transformer_parts)
   return true
 end
 
-local transformer_to_interface = {
-  ["po-transformer"] = "po-transformer-interface-hidden-out",
-  ["po-transformer-high"] = "po-transformer-interface-hidden-out-high",
-  ["po-transformer-low"] = "po-transformer-interface-hidden-out-low"
-}
-
 -- Returns false if an interface could not be created; it will be retried on the next check
 ---@param transformer_parts TransformerData
 ---@return boolean
 function check_transformer_interfaces(transformer_parts)
   -- Called every tick
+  local transformer_type = transformer_types[transformer_parts.transformer.name]
+  if not transformer_type then return false end
+
   if not (transformer_parts.interface_in and transformer_parts.interface_in.valid) then
     local interface_in = transformer_parts.transformer_surface.create_entity{
-      name = "po-transformer-interface-hidden-in",
+      name = transformer_type.interface_in,
       position = transformer_parts.position_in,
       force = transformer_parts.force
     }
@@ -222,14 +251,41 @@ function check_transformer_interfaces(transformer_parts)
 
   if not (transformer_parts.interface_out and transformer_parts.interface_out.valid) then
     local interface_out = transformer_parts.transformer_surface.create_entity{
-      name = transformer_to_interface[transformer_parts.transformer.name],
+      name = transformer_type.interface_out,
       position = transformer_parts.position_out,
       force = transformer_parts.force
     }
     if not interface_out then return false end
     transformer_parts.interface_out = interface_out
+    -- Both halves must share a buffer size, which is only rewritten when it changes
+    interface_out.electric_buffer_size = transformer_parts.interface_in.electric_buffer_size
   end
   return true
+end
+
+-- Brings existing transformers in line with the registered transformer types
+-- after the mod configuration changed: transformers whose prototype is no longer
+-- registered are taken apart, and interfaces of the wrong prototype (e.g. a mod
+-- changed its registration) are replaced on the next tick.
+function validate_transformer_types()
+  for unit_number, transformer_parts in pairs(storage.transformers) do
+    local entity = transformer_parts.transformer
+    if entity and entity.valid then
+      local transformer_type = transformer_types[entity.name]
+      if not transformer_type then
+        on_transformer_destroyed(unit_number)
+      else
+        local interface_in = transformer_parts.interface_in
+        if interface_in and interface_in.valid and interface_in.name ~= transformer_type.interface_in then
+          interface_in.destroy()
+        end
+        local interface_out = transformer_parts.interface_out
+        if interface_out and interface_out.valid and interface_out.name ~= transformer_type.interface_out then
+          interface_out.destroy()
+        end
+      end
+    end
+  end
 end
 
 ---@param unit_number UnitNumber
@@ -263,6 +319,7 @@ function update_transformers(tick)
         local interface_in = transformer.interface_in
         local interface_out = transformer.interface_out
         local buffer_size = interface_in.electric_buffer_size
+        local old_buffer_size = buffer_size
         local energy_in = interface_in.energy
         local energy_out = interface_out.energy
         -- Double buffer size if necessary
@@ -282,18 +339,27 @@ function update_transformers(tick)
             buffer_size = math.max(buffer_size, 2 * transformer.saturated_delivery)
           end
           --log("Increasing buffer size to support " .. math.floor(buffer_size * 60 / 1000000) .. "MW")
-          interface_in.electric_buffer_size = buffer_size
-          interface_out.electric_buffer_size = buffer_size
         elseif effective_energy_out / energy_in > 0.01 and buffer_size > 1000 then
           -- Shrink the buffer size if necessary
           buffer_size = buffer_size * 0.99
           --log("Decreasing buffer size to support " .. math.floor(buffer_size * 60 / 1000000) .. "MW")
+        end
+
+        -- Another mod can cap the throughput through the remote interface. Applied
+        -- after growing so it also bounds the exponential growth on sustained demand
+        local limit = transformer.limit
+        if limit and buffer_size > limit / 60 then
+          buffer_size = limit / 60
+        end
+
+        if buffer_size ~= old_buffer_size then
           interface_in.electric_buffer_size = buffer_size
           interface_out.electric_buffer_size = buffer_size
         end
 
-        -- Transfer as much energy as possible
-        local output_space = buffer_size - energy_out
+        -- Transfer as much energy as possible. The output can hold more than the
+        -- buffer when a limit has just been lowered: nothing is transferred then
+        local output_space = math.max(0, buffer_size - energy_out)
         local ideal_input_used = output_space / efficiency
         local actual_input_used = math.min(ideal_input_used, energy_in)
         local actual_output_gained = actual_input_used * efficiency
@@ -301,6 +367,9 @@ function update_transformers(tick)
         interface_in.energy = energy_in - actual_input_used
         interface_out.energy = energy_out + actual_output_gained
         transformer.saturated_delivery = saturated and energy_out + actual_output_gained or nil
+        transformer.last_input = actual_input_used
+      else
+        transformer.last_input = nil
       end
     else
       on_transformer_destroyed(unit_number)

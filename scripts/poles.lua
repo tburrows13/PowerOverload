@@ -18,9 +18,8 @@ local CONSUMPTION_PURGE_INTERVAL = 600
 
 -- Transformers refill their buffer in short bursts when demand jumps behind them,
 -- so their draw is averaged instead of read from the latest sample
-local AVERAGED_CONSUMERS = {
-  ["po-transformer-interface-hidden-in"] = true,
-}
+-- (the input interfaces of every registered transformer)
+local AVERAGED_CONSUMERS = transformer_interface_in_names
 
 ---@param statistics LuaFlowStatistics
 ---@param name string
@@ -192,6 +191,22 @@ local function alert_on_destroyed(pole, consumption, log_to_chat)
   end
 end
 
+-- Lets other mods react to an overload (see the remote interface). Raised just
+-- before the pole is destroyed, damaged or set on fire, so the entity is still valid.
+---@param pole LuaEntity
+---@param consumption double
+---@param max_consumption double
+---@param action "destroy"|"damage"|"fire"
+local function raise_pole_overloaded(pole, consumption, max_consumption, action)
+  script.raise_event(on_pole_overloaded_event, {
+    entity = pole,
+    consumption = consumption,
+    -- Stored with 1% leeway; report the configured value
+    max_consumption = max_consumption / 1.01,
+    action = action,
+  })
+end
+
 ---@param pole_type PoleType
 ---@param tick GameTick
 function update_poles(pole_type, tick)
@@ -238,8 +253,12 @@ function update_poles(pole_type, tick)
       if max_consumption and consumption > max_consumption then
         if destroy_pole_setting == "destroy" then
           --log("Pole being killed at consumption " .. math.ceil(consumption / 1000000) .. "MW which is above max_consumption " .. math.ceil(max_consumption / 1000000) .. "MW")
-          alert_on_destroyed(pole, consumption, log_to_chat)
-          pole.die()
+          raise_pole_overloaded(pole, consumption, max_consumption, "destroy")
+          -- A handler may already have removed the pole
+          if pole.valid then
+            alert_on_destroyed(pole, consumption, log_to_chat)
+            pole.die()
+          end
           poles[i] = poles[table_size]
           poles[table_size] = nil
           table_size = table_size - 1
@@ -248,19 +267,25 @@ function update_poles(pole_type, tick)
           if consumption_ratio > 1 then
             if (consumption_ratio + 0.01) * math.random() > 1 then
               --log("Pole has caught fire")
-              pole.surface.create_entity{
-                name = "fire-flame",
-                position = pole.position,
-              }
+              raise_pole_overloaded(pole, consumption, max_consumption, "fire")
+              if pole.valid then
+                pole.surface.create_entity{
+                  name = "fire-flame",
+                  position = pole.position,
+                }
+              end
             end
           end
         else
           local damage_amount = (consumption / max_consumption - 0.95) * 10
           --log("Pole being damaged " .. damage_amount)
-          if damage_amount > pole.health then
-            alert_on_destroyed(pole, consumption, log_to_chat)
+          raise_pole_overloaded(pole, consumption, max_consumption, "damage")
+          if pole.valid then
+            if damage_amount > pole.health then
+              alert_on_destroyed(pole, consumption, log_to_chat)
+            end
+            pole.damage(damage_amount, 'neutral')
           end
-          pole.damage(damage_amount, 'neutral')
         end
       end
     else

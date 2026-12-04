@@ -7,6 +7,7 @@ require "__PowerOverload__/scripts/power-interface"
 require "__PowerOverload__/scripts/pole-info-rendering"
 require "__PowerOverload__/scripts/network-rendering"
 require "__PowerOverload__/scripts/transformer-gui"
+require "__PowerOverload__/scripts/remote-interface"
 
 ---@alias ElectricNetworkID uint
 ---@alias PoleType "pole"|"fuse"
@@ -43,21 +44,36 @@ local function on_built(event)
     local tags = entity.tags or {}
     tags["po-skip-disconnection"] = true
     entity.tags = tags
-  elseif entity.name == "po-transformer" or entity.name == "po-transformer-high" or entity.name == "po-transformer-low" then
+  elseif is_transformer_name(entity.name) then
     create_transformer(entity)
     mark_identity_dirty(true)
   end
 end
+
+-- Electric poles plus every registered transformer (and, optionally, pole ghosts)
+---@param include_ghosts boolean?
+---@return EventFilter
+local function pole_and_transformer_filters(include_ghosts)
+  local filters = {{filter = "type", type = "electric-pole"}}
+  for _, name in ipairs(transformer_names) do
+    table.insert(filters, {filter = "name", name = name})
+  end
+  if include_ghosts then
+    table.insert(filters, {filter = "ghost_type", type = "electric-pole"})
+  end
+  return filters
+end
+
 -- Needs to be 4 separate lines so that the filters work
-script.on_event(defines.events.on_built_entity, on_built, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}, {filter = "ghost_type", type = "electric-pole"}})
-script.on_event(defines.events.on_robot_built_entity, on_built, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}})
-script.on_event(defines.events.script_raised_revive, on_built, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}})
-script.on_event(defines.events.script_raised_built, on_built, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}})
+script.on_event(defines.events.on_built_entity, on_built, pole_and_transformer_filters(true))
+script.on_event(defines.events.on_robot_built_entity, on_built, pole_and_transformer_filters())
+script.on_event(defines.events.script_raised_revive, on_built, pole_and_transformer_filters())
+script.on_event(defines.events.script_raised_built, on_built, pole_and_transformer_filters())
 
 local function on_destroyed(event)
   local entity = event.entity
   if not entity then return end
-  if entity.name == "po-transformer" then
+  if is_transformer_name(entity.name) then
     on_transformer_destroyed(entity.unit_number)
     mark_identity_dirty(true)
   elseif entity.type == "electric-pole" then
@@ -71,10 +87,10 @@ local function on_destroyed(event)
     on_pole_removed(entity)
   end
 end
-script.on_event(defines.events.on_pre_player_mined_item, on_destroyed, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}})
-script.on_event(defines.events.on_robot_pre_mined, on_destroyed, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}})
-script.on_event(defines.events.on_entity_died, on_destroyed, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}})
-script.on_event(defines.events.script_raised_destroy, on_destroyed, {{filter = "type", type = "electric-pole"}, {filter = "name", name = "po-transformer"}, {filter = "name", name = "po-transformer-high"}, {filter = "name", name = "po-transformer-low"}})
+script.on_event(defines.events.on_pre_player_mined_item, on_destroyed, pole_and_transformer_filters())
+script.on_event(defines.events.on_robot_pre_mined, on_destroyed, pole_and_transformer_filters())
+script.on_event(defines.events.on_entity_died, on_destroyed, pole_and_transformer_filters())
+script.on_event(defines.events.script_raised_destroy, on_destroyed, pole_and_transformer_filters())
 script.on_event(defines.events.on_object_destroyed,
   function(event)
     if event.type ~= defines.target_type.entity then return end
@@ -210,12 +226,16 @@ local function handle_picker_dollies()
     script.on_event(remote.call("PickerDollies", "dolly_moved_entity_id"), on_dolly_moved_entity)
     remote.call("PickerDollies", "add_blacklist_name", "po-hidden-electric-pole-in")
     remote.call("PickerDollies", "add_blacklist_name", "po-hidden-electric-pole-out")
-    -- The next 3 entities are only ever on transformer surfaces so don't actually need to be blacklisted
+    -- The remaining entities are only ever on transformer surfaces so don't actually need to be blacklisted
     remote.call("PickerDollies", "add_blacklist_name", "po-hidden-electric-pole-alt")
-    remote.call("PickerDollies", "add_blacklist_name", "po-transformer-interface-hidden-in")
-    remote.call("PickerDollies", "add_blacklist_name", "po-transformer-interface-hidden-out")
-    remote.call("PickerDollies", "add_blacklist_name", "po-transformer-interface-hidden-out-high")
-    remote.call("PickerDollies", "add_blacklist_name", "po-transformer-interface-hidden-out-low")
+    local interface_names = {}
+    for name in pairs(transformer_interface_names) do
+      table.insert(interface_names, name)
+    end
+    table.sort(interface_names)
+    for _, name in ipairs(interface_names) do
+      remote.call("PickerDollies", "add_blacklist_name", name)
+    end
   end
 
 end
@@ -318,6 +338,8 @@ script.on_configuration_changed(
     for unit_number, transformer_parts in pairs(storage.transformers) do
       ensure_transformer_identity(transformer_parts, unit_number)
     end
+    -- A mod that registers transformers may have been added, removed or changed
+    validate_transformer_types()
 
     -- The overlay used to be a flat list of render object ids rebuilt from
     -- scratch; it is now indexed per pole and maintained incrementally.

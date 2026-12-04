@@ -64,6 +64,61 @@ end
 
 Power Overload will create a startup setting named `power-overload-max-power-my-electric-pole` and use that setting for tooltips and runtime overload handling if the prototype exists.
 
+### Transformers
+Mods can add their own transformers. Each one is a `power-switch` prototype; Power Overload creates its hidden poles and energy interfaces and handles it like its own transformers. Register it during `data.lua` or `data-updates.lua` (not `data-final-fixes.lua`):
+
+```lua
+if mods["PowerOverload"] then
+  require("__PowerOverload__/registry")
+
+  -- Power Overload generates a hidden output interface with this priority, named
+  -- after the transformer so it shows up as its own line in the electric network overview
+  PowerOverload.register_transformer{
+    name = "my-transformer",
+    priority = "primary-output",  -- "primary-output", "secondary-output" (default) or "tertiary"
+  }
+
+  -- Or bring your own electric-energy-interface prototypes
+  PowerOverload.register_transformer{
+    name = "my-other-transformer",
+    interface_in = "my-transformer-interface-in",  -- Optional, defaults to Power Overload's
+    interface_out = "my-transformer-interface-out",
+  }
+end
+```
+
+Your own interfaces should be copies of `po-transformer-interface-hidden-in` / `po-transformer-interface-hidden-out`, changing only the name, `localised_name`, icons and `usage_priority`.
+
+### Remote interface
+At runtime, `remote.call("power-overload", ...)` offers the following. Transformers can be given either as their `unit_number` or as the transformer entity. Powers are in watts.
+
+| Function | Description |
+| --- | --- |
+| `get_interface_version()` | Currently `1`; increases when functions are added |
+| `set_transformer_limit(transformer, watts)` | Caps the transformer's throughput. It keeps adapting to demand, but never above `watts`. `nil` clears the limit. Returns `false` if there is no such transformer |
+| `get_transformer_limit(transformer)` | The limit in watts, or `nil` |
+| `get_transformers()` | Every transformer, as `unit_number -> entity` |
+| `get_transformer(transformer)` | A table with `entity`, `unit_number`, `enabled`, `network_name`, `network_color`, `limit`, `capacity` (current buffer, W), `power_input` and `power_output` (last tick, W; the difference is the efficiency loss), `input_network_id` and `output_network_id`. `nil` if there is no such transformer |
+| `set_transformer_network_name(transformer, name)` | Renames the transformer's output network |
+| `set_transformer_network_color(transformer, color)` | Recolours it. Accepts `{r=, g=, b=}` or `{r, g, b}`, 0-1 or 0-255 |
+| `get_pole_max_consumption(pole_name, quality_name?)` | Configured maximum consumption of a pole (quality defaults to `normal`), or `nil` if Power Overload does not manage it |
+| `get_events()` | Custom event ids: `on_pole_overloaded` |
+
+`on_pole_overloaded` is raised just before an overloaded pole is destroyed, damaged or set on fire (depending on the map setting), with `entity`, `consumption`, `max_consumption` and `action` (`"destroy"`, `"damage"` or `"fire"`). The pole is still valid; if a handler removes it, Power Overload skips its own action.
+
+```lua
+local function register_events()
+  if remote.interfaces["power-overload"] then
+    local events = remote.call("power-overload", "get_events")
+    script.on_event(events.on_pole_overloaded, function(event)
+      game.print(event.entity.name .. " overloaded at " .. math.floor(event.consumption / 1000000) .. "MW")
+    end)
+  end
+end
+script.on_init(register_events)
+script.on_load(register_events)
+```
+
 ## Performance
 At the current level of optimisation, you should expect to be able to maintain 60UPS well into the hundreds of science-per-minute.
 As such, it works particularly well with smaller overhaul mods like Krastorio 2 and Industrial Revolution 2. Late-game Space Exploration or Pyanodons will likely run into UPS issues, although I do have future plans for further optimisation.
