@@ -1,6 +1,6 @@
 ---------------------------------------------------------------------------------------------------
 Version: 2.4.0
-Date: ????
+Date: 04 December 2026
   Features:
     - Other mods can add their own transformers with PowerOverload.register_transformer, each shown as its own line in the electric network overview
     - Added a remote interface ("power-overload") for other mods: cap a transformer's throughput, read its current power and networks, rename or recolour its network, read a pole's maximum consumption, and an event raised when a pole is overloaded
