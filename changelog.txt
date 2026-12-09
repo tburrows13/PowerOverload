@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.4.1
+  Bugfixes:
+    - Reconnecting a part of the base that had lost power (for example by rebuilding a pole that exploded) no longer destroys the pole straight away. Every machine refills its internal buffer at once when power returns, and that brief surge was counted as overload.
+  Changes:
+    - A network's consumption is now the lower of its latest draw and its average over the last five seconds, so a real overload still destroys poles, but up to a few seconds after it starts instead of immediately
+---------------------------------------------------------------------------------------------------
 Version: 2.4.0
 Date: 04 December 2026
   Features:

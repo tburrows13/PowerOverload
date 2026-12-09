@@ -21,19 +21,32 @@ local CONSUMPTION_PURGE_INTERVAL = 600
 -- (the input interfaces of every registered transformer)
 local AVERAGED_CONSUMERS = transformer_interface_in_names
 
+-- Reads the draw of one prototype both from the latest tick and as the average
+-- over the last five seconds.
 ---@param statistics LuaFlowStatistics
 ---@param name string
 ---@param quality string
----@return double
+---@return double latest, double average
 local function get_consumption_of(statistics, name, quality)
-  return 60 * statistics.get_flow_count{
-    name = {name = name, quality = quality},
+  local id = {name = name, quality = quality}
+  local average = 60 * statistics.get_flow_count{
+    name = id,
     category = "input",
     precision_index = defines.flow_precision_index.five_seconds,
     -- Without a sample index the result is the average over the whole five seconds
-    sample_index = not AVERAGED_CONSUMERS[name] and 1 or nil,
     count = false,
   }
+  if AVERAGED_CONSUMERS[name] then
+    return average, average
+  end
+  local latest = 60 * statistics.get_flow_count{
+    name = id,
+    category = "input",
+    precision_index = defines.flow_precision_index.five_seconds,
+    sample_index = 1,
+    count = false,
+  }
+  return latest, average
 end
 
 ---@param pole LuaEntity
@@ -105,10 +118,25 @@ function on_pole_built(pole, tags, player)
   end
 end
 
+-- The network's consumption is the lower of its draw on the latest tick and its
+-- five-second average:
+-- * When a network that was without power is reconnected (e.g. after a pole
+--   exploded), every machine refills its internal buffer on the same few ticks.
+--   That inrush shows on the latest tick but barely moves the average, so it no
+--   longer destroys the pole that was just rebuilt.
+-- * Right after a network splits, its average can still include what the other
+--   part used to draw, but its latest tick only shows what it draws now.
+-- A real, sustained overload raises both, so poles still fail, just once the
+-- average has caught up (within five seconds).
 ---@param statistics LuaFlowStatistics
 ---@return double
 function get_total_consumption(statistics)
-  local total = 0
+  local total_latest, total_average = 0, 0
+  local function add(name, quality_name)
+    local latest, average = get_consumption_of(statistics, name, quality_name)
+    total_latest = total_latest + latest
+    total_average = total_average + average
+  end
 
   -- input_quality_counts lists only the (quality, prototype) pairs that actually
   -- exist, so it avoids asking for every prototype at every quality. Its outer
@@ -121,26 +149,25 @@ function get_total_consumption(statistics)
       if type(inner) == "table" then
         if quality_names[outer] then
           for name, _ in pairs(inner) do
-            total = total + get_consumption_of(statistics, name, outer)
+            add(name, outer)
           end
         else
           for quality_name, _ in pairs(inner) do
             if quality_names[quality_name] then
-              total = total + get_consumption_of(statistics, outer, quality_name)
+              add(outer, quality_name)
             end
           end
         end
       end
     end
-    return total
-  end
-
-  for name, _ in pairs(statistics.input_counts) do
-    for quality_name, _ in pairs(quality_names) do
-      total = total + get_consumption_of(statistics, name, quality_name)
+  else
+    for name, _ in pairs(statistics.input_counts) do
+      for quality_name, _ in pairs(quality_names) do
+        add(name, quality_name)
+      end
     end
   end
-  return total
+  return math.min(total_latest, total_average)
 end
 
 -- Consumption of the pole's network, cached per network for CONSUMPTION_TTL
