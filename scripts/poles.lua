@@ -24,14 +24,15 @@ local AVERAGED_CONSUMERS = transformer_interface_in_names
 ---@param statistics LuaFlowStatistics
 ---@param name string
 ---@param quality string
+---@param average boolean  -- the average over five seconds instead of the latest tick
 ---@return double
-local function get_consumption_of(statistics, name, quality)
+local function get_consumption_of(statistics, name, quality, average)
   return 60 * statistics.get_flow_count{
     name = {name = name, quality = quality},
     category = "input",
     precision_index = defines.flow_precision_index.five_seconds,
     -- Without a sample index the result is the average over the whole five seconds
-    sample_index = not AVERAGED_CONSUMERS[name] and 1 or nil,
+    sample_index = not (average or AVERAGED_CONSUMERS[name]) and 1 or nil,
     count = false,
   }
 end
@@ -106,8 +107,9 @@ function on_pole_built(pole, tags, player)
 end
 
 ---@param statistics LuaFlowStatistics
+---@param average boolean  -- the average over five seconds instead of the latest tick
 ---@return double
-function get_total_consumption(statistics)
+function get_total_consumption(statistics, average)
   local total = 0
 
   -- input_quality_counts lists only the (quality, prototype) pairs that actually
@@ -121,12 +123,12 @@ function get_total_consumption(statistics)
       if type(inner) == "table" then
         if quality_names[outer] then
           for name, _ in pairs(inner) do
-            total = total + get_consumption_of(statistics, name, outer)
+            total = total + get_consumption_of(statistics, name, outer, average)
           end
         else
           for quality_name, _ in pairs(inner) do
             if quality_names[quality_name] then
-              total = total + get_consumption_of(statistics, outer, quality_name)
+              total = total + get_consumption_of(statistics, outer, quality_name, average)
             end
           end
         end
@@ -137,30 +139,53 @@ function get_total_consumption(statistics)
 
   for name, _ in pairs(statistics.input_counts) do
     for quality_name, _ in pairs(quality_names) do
-      total = total + get_consumption_of(statistics, name, quality_name)
+      total = total + get_consumption_of(statistics, name, quality_name, average)
     end
   end
   return total
 end
 
--- Consumption of the pole's network, cached per network for CONSUMPTION_TTL
--- ticks. The cache lives in storage rather than in a module local: this value
--- decides whether a pole dies, so a cache that did not survive save/load
--- identically on every peer would desync a multiplayer game.
+-- Consumption of the pole's network: the lower of its draw on the latest tick
+-- and its five-second average.
+-- * When a network that was without power is reconnected (e.g. after a pole
+--   exploded), every machine refills its internal buffer on the same few ticks.
+--   That surge shows on the latest tick but barely moves the average, so it no
+--   longer destroys the pole that was just rebuilt.
+-- * Right after a network splits, its average can still include what the other
+--   part used to draw, but its latest tick only shows what it draws now.
+-- A real, sustained overload raises both, so poles still fail, just once the
+-- average has caught up (within five seconds).
+--
+-- The average is only read when the latest tick is above `limit`: below it the
+-- lower of the two cannot be above it either, and skipping it keeps the cost of
+-- sampling a network the same as reading the latest tick alone. Without a limit
+-- (e.g. for display) both are read.
+--
+-- Samples are cached per network for CONSUMPTION_TTL ticks. The cache lives in
+-- storage rather than in a module local: this value decides whether a pole
+-- dies, so a cache that did not survive save/load identically on every peer
+-- would desync a multiplayer game.
 ---@param pole LuaEntity
 ---@param tick GameTick
+---@param limit double?
 ---@return double
-function get_network_consumption(pole, tick)
+function get_network_consumption(pole, tick, limit)
   local network_id = pole.electric_network_id
   if not network_id then return 0 end
   local cache = storage.consumption_cache
   local entry = cache[network_id]
-  if entry and tick - entry.tick < CONSUMPTION_TTL then
-    return entry.value
+  if not (entry and entry.latest and tick - entry.tick < CONSUMPTION_TTL) then
+    entry = {tick = tick, latest = get_total_consumption(pole.electric_network_statistics, false)}
+    cache[network_id] = entry
   end
-  local value = get_total_consumption(pole.electric_network_statistics)
-  cache[network_id] = {tick = tick, value = value}
-  return value
+  local latest = entry.latest
+  if limit and latest <= limit then return latest end
+  local average = entry.average
+  if not average then
+    average = get_total_consumption(pole.electric_network_statistics, true)
+    entry.average = average
+  end
+  return math.min(latest, average)
 end
 
 -- Drops entries for networks that stopped being sampled (merged, split, or the
@@ -248,8 +273,8 @@ function update_poles(pole_type, tick)
     local pole_data = poles[i]
     local pole = pole_data.entity
     if pole and pole.valid then
-      local consumption = get_network_consumption(pole, tick)
       local max_consumption = pole_data.max_consumption
+      local consumption = get_network_consumption(pole, tick, max_consumption)
       if max_consumption and consumption > max_consumption then
         if destroy_pole_setting == "destroy" then
           --log("Pole being killed at consumption " .. math.ceil(consumption / 1000000) .. "MW which is above max_consumption " .. math.ceil(max_consumption / 1000000) .. "MW")
