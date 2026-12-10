@@ -1,5 +1,6 @@
 ---------------------------------------------------------------------------------------------------
 Version: 2.4.1
+Date: 10 December 2026
   Bugfixes:
     - Reconnecting a part of the base that had lost power (for example by rebuilding a pole that exploded) no longer destroys the pole straight away. Every machine refills its internal buffer at once when power returns, and that brief surge was counted as overload.
   Changes:
